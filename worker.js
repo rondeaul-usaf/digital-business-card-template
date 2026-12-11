@@ -14,6 +14,7 @@ import * as oneCard from './functions/api/admin/cards/[slug].js';
 import * as upload from './functions/api/admin/upload.js';
 import * as exchange from './functions/api/exchange.js';
 import * as stats from './functions/api/admin/stats.js';
+import * as master from './functions/api/admin/master.js';
 import * as exchanges from './functions/api/admin/exchanges.js';
 
 const M = { GET: 'onRequestGet', POST: 'onRequestPost', PUT: 'onRequestPut', DELETE: 'onRequestDelete' };
@@ -28,6 +29,7 @@ function route(path) {
   if (path === '/api/admin/upload') return [upload, {}];
   if (path === '/api/exchange') return [exchange, {}];
   if (path === '/api/admin/stats') return [stats, {}];
+  if (path === '/api/admin/master') return [master, {}];
   if (path === '/api/admin/exchanges') return [exchanges, {}];
   if ((m = /^\/api\/admin\/cards\/([^/]+)$/.exec(path))) return [oneCard, { slug: m[1] }];
   if ((m = /^\/c\/([^/]+)\/?$/.exec(path))) return [cardPage, { slug: m[1] }];

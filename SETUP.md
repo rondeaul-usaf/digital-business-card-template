@@ -96,6 +96,14 @@ The editor needs a password and a signing key. Set them in Cloudflare, **never**
 Note: the list the phone app reads (`/api/public`) can be opened by anyone who knows your address. Cards that are
 unlisted, have a secret link or have expired are left out of it.
 
+## Master library (reuse sections across cards)
+
+- In the card list, **+ Add from master → Create master library from my cards** builds a private card that holds every
+  section you use. Your cards do not change.
+- Sections with the same title are versions of one family. Name each version, then on any card use **+ Add from master**.
+- Editing the master never changes a card by itself. Open a card and use **Master updates waiting** to apply a change,
+  keep your own version, or unlink. If you edited a card's copy, your edits are kept until you approve a replacement.
+
 ## Updating later
 
 Edit your cards any time in `/admin/`. Those changes are instant and need no deploy. To change the code or this

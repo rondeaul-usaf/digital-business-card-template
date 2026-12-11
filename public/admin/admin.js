@@ -2,7 +2,7 @@ import { renderCardHTML, EMPTY_CARD, BANNERS, ICON_KEYS, esc, layoutKeys, sectio
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
-const S = { cards: [], slug: null, draft: null, dirty: false, view: 'edit', savedAt: null, open: new Set(), itemClosed: new Set(), act: null, trk: '' };
+const S = { cards: [], slug: null, draft: null, dirty: false, view: 'edit', savedAt: null, open: new Set(), itemClosed: new Set(), act: null, trk: '', master: { exists: false, families: [], items: [] }, pick: false };
 let previewTimer;
 
 /* ---------- helpers ---------- */
@@ -70,27 +70,77 @@ async function load(keepSlug) {
   if (!current()) S.slug = S.cards[0]?.slug || null;
   S.draft = current() ? withIds(structuredClone(current())) : null;
   S.dirty = false;
+  await refreshMaster();
   render();
+}
+async function refreshMaster() {
+  try { S.master = await api('/api/admin/master'); } catch { S.master = { exists: false, families: [], items: [] }; }
+}
+// Make sure what is on screen is saved before an action that works on the saved card.
+async function ensureSaved(msg) {
+  if (!S.dirty) return true;
+  if (!confirm(msg || 'You have unsaved changes on this card. Save them first?')) return false;
+  await save(); return !S.dirty;
+}
+const MSTATUS = {
+  synced: 'Up to date with the master.',
+  update: 'The master version changed. Nothing here changes until you apply it.',
+  customized: 'You edited this card\'s copy. The master has not changed.',
+  conflict: 'The master changed and you also edited this card. Your edits are kept until you approve a replacement.',
+  orphan: 'The master version this came from was removed.',
+};
+const msecUsed = (id) => { for (const f of S.master.families || []) for (const v of f.versions) if (v.id === id) return v.used; return 0; };
+function mButtons(slug, sid, status) {
+  const b = (op, label, cls = 'sec', warn = '') => `<button class="btn ${cls} sm" data-act="msync" data-slug="${esc(slug)}" data-sid="${esc(sid)}" data-op="${op}"${warn ? ` data-warn="${esc(warn)}"` : ''}>${label}</button>`;
+  const un = b('unlink', 'Unlink', 'sec');
+  if (status === 'update') return b('apply', 'Apply master version', 'primary') + b('keep', 'Keep mine') + un;
+  if (status === 'conflict') return b('apply', 'Replace with master', 'danger', 'Replace your edits on this card with the master version?') + b('keep', 'Keep mine') + un;
+  if (status === 'customized') return b('apply', 'Reset to master', 'sec', 'Replace your edits on this card with the master version?') + un;
+  return un;
+}
+function reviewHTML() {
+  const todo = (S.master.items || []).filter((i) => i.status === 'update' || i.status === 'conflict');
+  if (!todo.length) return '';
+  return `<fieldset class="mrev"><legend>Master updates waiting (${todo.length})</legend><p class="hint" style="margin-top:0">Nothing changes on a card until you approve it here.</p>${todo.map((i) => `<div class="mrow"><div><b>${esc(i.label)}</b> · ${esc(i.title)}${i.version ? ` <small>(${esc(i.version)})</small>` : ''}<div class="hint" style="margin:2px 0 6px">${esc(MSTATUS[i.status])}</div></div><div class="actions">${mButtons(i.slug, i.section, i.status)}</div></div>`).join('')}</fieldset>`;
+}
+function mLinkBox(s) {
+  const it = (S.master.items || []).find((i) => i.slug === S.slug && i.section === s.id);
+  if (!it) return '';
+  return `<div class="mbox"><b>Linked to master${it.version ? ': ' + esc(it.version) : ''}.</b> ${esc(MSTATUS[it.status])}<div class="actions">${mButtons(S.slug, s.id, it.status)}</div></div>`;
+}
+function addRowHTML(d) {
+  if (d.master) return '<div class="row addf" style="margin:0 0 16px"><button class="btn sec" data-act="add" data-arr="sections">+ Add section</button></div>';
+  const m = S.master;
+  const btn = m.exists ? '<button class="btn sec" data-act="mpickt">+ Add from master</button>' : '<button class="btn sec" data-act="mcreate">Create master library from my cards</button>';
+  const panel = m.exists && S.pick ? `<div class="mbox">${d.sections.length >= 12 ? '<p class="hint" style="margin:0">This card already has 12 sections.</p>' : ''}${m.families.length ? m.families.map((f) => `<div class="mfam"><b>${esc(f.title)}</b><div class="actions">${f.versions.map((v) => `<button class="btn sec sm" data-act="madd" data-src="${esc(v.id)}"${d.sections.length >= 12 ? ' disabled' : ''}>${esc(v.name)}${v.used ? ` <small>(on ${v.used})</small>` : ''}</button>`).join('')}</div></div>`).join('') : '<p class="hint" style="margin:0">The master has no sections yet. Open the Master library tab and add some.</p>'}</div>` : '';
+  return `<div class="row addf" style="margin:0 0 16px"><button class="btn sec" data-act="add" data-arr="sections">+ Add section</button>${btn}<button class="btn sec" data-act="addsep">+ Add separator</button></div>${panel}`;
+}
+function masterForm(d) {
+  return `${reviewHTML()}<div class="mbox"><b>Master library.</b> Private: it never appears publicly and has no web address. Sections with the <b>same title</b> are versions of one family (for example three "Experience" sections). Give each a <b>version name</b>. On any card, use <b>+ Add from master</b> to copy a version in. Editing a version here never changes a card until you approve it on that card.</div>
+  <fieldset><legend>Basics</legend>${f('Tab name', 'label', d.label, '', 40)}</fieldset>
+  ${layoutHTML(d)}
+  ${addRowHTML(d)}
+  <fieldset><legend>Danger zone</legend><button class="btn danger" data-act="delete">Delete the master library</button><p class="hint">Cards keep their sections, but they stop being linked.</p></fieldset>`;
 }
 
 /* ---------- main render ---------- */
 function render() {
   const d = S.draft;
-  const tabs = `<label class="cardpick"><span>Card</span><select id="admcard" aria-label="Choose a card">${S.cards.map((c) => `<option value="${esc(c.slug)}" ${c.slug === S.slug ? 'selected' : ''}>${c.isDefault ? '★ ' : ''}${esc(c.label || c.slug)}</option>`).join('')}</select></label>`;
+  const tabs = `<label class="cardpick"><span>Card</span><select id="admcard" aria-label="Choose a card">${S.cards.map((c) => `<option value="${esc(c.slug)}" ${c.slug === S.slug ? 'selected' : ''}>${c.isDefault ? '★ ' : ''}${c.slug === 'master' ? '📚 ' : ''}${esc(c.label || c.slug)}</option>`).join('')}</select></label>`;
   app.innerHTML = `
   <header class="top"><div class="tabs">${tabs}</div>
     <button class="btn sm" data-act="new">+ New</button>${d ? '<button class="btn sm ghost" data-act="dupcard" title="Make a copy of this card">Duplicate</button>' : ''}${FEEDBACK ? `<a class="btn sm ghost" href="${esc(FEEDBACK)}" target="_blank" rel="noopener noreferrer" title="Opens a public GitHub page. Do not include your passcode or personal details.">Feedback</a>` : ''}<button class="btn sm ghost" data-act="logout">Sign out</button></header>
-  <nav class="views">${['edit', 'preview', 'share', 'activity'].map((v) => `<button data-act="view" data-v="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</nav>
+  <nav class="views">${(d && d.master ? ['edit', 'preview'] : ['edit', 'preview', 'share', 'activity']).map((v) => `<button data-act="view" data-v="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</nav>
   ${d ? `<main data-view="${S.view}">
     <div class="pane-edit" id="form">${formHTML(d)}</div>
     <aside class="rail">
       <section class="rp${railClosed('prev')}"><button class="rail-h" data-act="rail" data-k="prev" aria-expanded="${railClosed('prev') ? 'false' : 'true'}"><span>Preview</span><i aria-hidden="true"></i></button><div class="pane-prev"><iframe class="frame" id="frame" sandbox title="Card preview"></iframe></div></section>
-      <section class="rp${railClosed('share')}"><button class="rail-h" data-act="rail" data-k="share" aria-expanded="${railClosed('share') ? 'false' : 'true'}"><span>Share this card</span><i aria-hidden="true"></i></button><div class="pane-share" id="share">${shareHTML(d)}</div></section>
-      <section class="rp${railClosed('act')}"><button class="rail-h" data-act="rail" data-k="act" aria-expanded="${railClosed('act') ? 'false' : 'true'}"><span>Activity</span><i aria-hidden="true"></i></button><div class="pane-act" id="act">${actHTML(d)}</div></section>
+      ${d.master ? '' : `<section class="rp${railClosed('share')}"><button class="rail-h" data-act="rail" data-k="share" aria-expanded="${railClosed('share') ? 'false' : 'true'}"><span>Share this card</span><i aria-hidden="true"></i></button><div class="pane-share" id="share">${shareHTML(d)}</div></section>
+      <section class="rp${railClosed('act')}"><button class="rail-h" data-act="rail" data-k="act" aria-expanded="${railClosed('act') ? 'false' : 'true'}"><span>Activity</span><i aria-hidden="true"></i></button><div class="pane-act" id="act">${actHTML(d)}</div></section>`}
     </aside>
   </main>
   <div class="savebar"><span class="st" id="st"></span><button class="btn" data-act="save" id="savebtn">Save</button></div>` : '<p class="boot">No cards yet. Tap “+ New”.</p>'}`;
-  if (d) { updatePreview(); updateSaveBar(); applyFs(); if (!S.act || S.act.slug !== d.slug) loadActivity(); }
+  if (d) { updatePreview(); updateSaveBar(); applyFs(); if (!d.master && (!S.act || S.act.slug !== d.slug)) loadActivity(); }
 }
 
 function f(label, path, val, extra = '', max = 0) {
@@ -190,9 +240,11 @@ function itemPreview(it) {
 function sectionEditor(s, si) {
   const sp = `sections.${si}`;
   const open = S.open.has(s.id) ? 'open' : '';
-  return `<details class="sec-ed" data-sid="${esc(s.id)}" ${open}><summary>${gripBtn(s.title || 'section')}<span class="st">Section: ${esc(s.title || 'Untitled')}</span></summary>
+  return `<details class="sec-ed" data-sid="${esc(s.id)}" ${open}><summary>${gripBtn(s.title || 'section')}<span class="st">Section: ${esc(s.title || 'Untitled')}${S.draft.master && s.mver ? ' — ' + esc(s.mver) : ''}</span></summary>
+    ${S.draft.master ? '' : mLinkBox(s)}
     <p class="hint" style="margin:0 0 8px"><b>Section header</b></p>
     ${f('Title', `${sp}.title`, s.title, '', 120)}
+    ${S.draft.master ? `${f('Version name', `${sp}.mver`, s.mver || '', 'placeholder="e.g. Leadership focus"', 60)}<p class="hint" style="margin-top:-6px">Used on ${msecUsed(s.id)} card section${msecUsed(s.id) === 1 ? '' : 's'}. The title is the family; this names the version.</p>` : ''}
     ${ta('Text (optional)', `${sp}.text`, s.text, 600)}
     ${f('URL (optional)', `${sp}.url`, s.url, 'type="url" inputmode="url" placeholder="https://"')}
     ${imgField(`${sp}.image`, s.image, 'header image')}${s.image ? sizeUI({ size: `${sp}.imageSize`, width: `${sp}.imageWidth` }, s.imageSize, s.imageWidth) : ''}
@@ -208,10 +260,12 @@ function sectionEditor(s, si) {
 }
 
 function formHTML(d) {
+  if (d.master) return masterForm(d);
   const labelsPhone = ['Mobile', 'Work', 'Home', 'Office'];
   const dl = (id, arr) => `<datalist id="${id}">${arr.map((a) => `<option value="${a}">`).join('')}</datalist>`;
   const t = d.theme, b = d.banner;
   return `
+  ${reviewHTML()}
   ${dl('pl', labelsPhone)}${dl('el', ['Work', 'Personal', 'Other'])}
   <fieldset><legend>Basics</legend>
     <div class="grid2">${f('Tab name', 'label', d.label, '', 40)}
@@ -251,7 +305,7 @@ function formHTML(d) {
   </fieldset>
 
   ${layoutHTML(d)}
-  <div class="row addf" style="margin:0 0 16px"><button class="btn sec" data-act="add" data-arr="sections">+ Add section</button><button class="btn sec" data-act="addsep">+ Add separator</button></div>
+  ${addRowHTML(d)}
   <fieldset><legend>Colors & mode</legend>
     <div class="colors"><label class="f">Accent<input type="color" data-p="theme.accent" value="${esc(t.accent)}"></label>
     <label class="f">Dark accent<input type="color" data-p="theme.accent2" value="${esc(t.accent2)}"></label>
@@ -301,6 +355,7 @@ function layoutHTML(d) {
   const keys = layoutKeys(d);
   const rows = keys.map((k) => {
     const si = (d.separators || []).findIndex((x) => x.id === k);
+    if (d.master && (si >= 0 || k === 'contact' || k === 'links')) return '';
     if (si >= 0) {
       const sp = d.separators[si], p = `separators.${si}`;
       return `<div class="po-row sepr" data-key="${esc(k)}"><div class="po-head">${gripBtn('separator')}<b>Separator: ${esc(SEP_STYLES[sp.style] || 'Line')}</b><span class="spacer"></span><button class="btn danger sm" data-act="rmsep" data-id="${esc(k)}">Remove</button></div>
@@ -437,6 +492,29 @@ async function onClick(e) {
     if (a === 'save') return save();
     if (a === 'new') return newCard();
     if (a === 'dupcard') return dupCard();
+    if (a === 'mpickt') { S.pick = !S.pick; return keepScroll(render); }
+    if (a === 'mcreate') {
+      if (!confirm('Build the master library from your current cards?\n\nYour cards will not change. Each section becomes a version in the master, and identical sections share one version.')) return;
+      if (!(await ensureSaved())) return;
+      await api('/api/admin/master', { method: 'POST', json: { action: 'create' } });
+      await load(S.slug); return toast('Master library created. Find it in the card list.');
+    }
+    if (a === 'madd') {
+      if (!(await ensureSaved())) return;
+      const r = await api('/api/admin/master', { method: 'POST', json: { action: 'add', slug: S.slug, source: el.dataset.src } });
+      S.master = r; S.cards[S.cards.findIndex((c) => c.slug === S.slug)] = r.card; S.draft = withIds(structuredClone(r.card)); S.dirty = false; S.pick = false;
+      S.open.add(r.card.sections.at(-1).id); keepScroll(render); return toast('Added. It stays linked to the master.');
+    }
+    if (a === 'msync') {
+      const { slug, sid, op } = el.dataset;
+      if (el.dataset.warn && !confirm(el.dataset.warn)) return;
+      if (op === 'unlink' && !confirm('Unlink this section from the master? It keeps its content but stops getting update reviews.')) return;
+      if (slug === S.slug && !(await ensureSaved())) return;
+      const r = await api('/api/admin/master', { method: 'POST', json: { action: 'sync', slug, section: sid, op } });
+      S.master = r; const i = S.cards.findIndex((c) => c.slug === slug); if (i >= 0) S.cards[i] = r.card;
+      if (slug === S.slug) { S.draft = withIds(structuredClone(r.card)); S.dirty = false; }
+      keepScroll(render); return toast(op === 'apply' ? 'Master version applied' : op === 'keep' ? 'Kept your version' : 'Unlinked');
+    }
     if (a === 'delete') return del();
     if (a === 'add') { const arr = getPath(S.draft, el.dataset.arr); const nw = defaults[el.dataset.arr.split('.').pop()](); arr.push(nw); if (el.dataset.arr === 'sections') S.open.add(nw.id); dirty(); return keepScroll(render); }
     if (a === 'addfield') { const sel = el.parentElement.querySelector('.fsel'); getPath(S.draft, el.dataset.arr).push(newField(sel.value)); dirty(); return keepScroll(render); }
@@ -505,6 +583,7 @@ async function save() {
     const i = S.cards.findIndex((c) => c.slug === S.slug); S.cards[i] = saved;
     if (saved.isDefault) S.cards.forEach((c) => { if (c.slug !== saved.slug) c.isDefault = false; });
     S.draft = structuredClone(saved); S.dirty = false; S.savedAt = Date.now();
+    await refreshMaster();
     toast('Saved'); keepScroll(render);
   } catch (e) {
     if (e.status === 401) { showLogin('Session expired. Sign in again (your edits are still on this page until you reload).'); }
